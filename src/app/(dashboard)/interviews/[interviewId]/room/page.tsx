@@ -50,13 +50,16 @@ export default function InterviewRoomPage() {
 
   const handleStartBot = useCallback(async () => {
     try {
-      await interviewsApi.startBot(interviewId);
-      toast.success('Entrevistador IA iniciado');
+      const result = await interviewsApi.startBot(interviewId);
+      if (result.success) {
+        toast.success('Entrevistador IA iniciado');
+      }
+      return result;
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : 'Error al iniciar el bot'
       );
-      throw error;
+      return { success: false, message: 'Error al iniciar el bot', interview_id: interviewId, candidate_id: 0, has_context: false };
     }
   }, [interviewId]);
 
@@ -65,9 +68,16 @@ export default function InterviewRoomPage() {
     setJoined(true);
   }, []);
 
-  const handleLeave = useCallback(() => {
-    router.push(ROUTES.INTERVIEW_DETAIL(interviewId));
-  }, [router, interviewId]);
+  const handleLeave = useCallback(async () => {
+    try {
+      await interviewsApi.endInterview(interviewId);
+    } catch (error) {
+      console.error('Failed to end interview:', error);
+      toast.error('Error al finalizar, pero puedes continuar');
+    } finally {
+      router.push(ROUTES.INTERVIEW_DETAIL(interviewId));
+    }
+  }, [interviewId, router]);
 
   if (loading) {
     return (
@@ -89,7 +99,7 @@ export default function InterviewRoomPage() {
   }
 
   if (!joined) {
-    return <PreJoinPreview onStartBot={handleStartBot} onJoin={handleJoin} />;
+    return <PreJoinPreview interviewId={interviewId} onStartBot={handleStartBot} onJoin={handleJoin} />;
   }
 
   return (

@@ -1,4 +1,4 @@
-export type InterviewStatus = 'scheduled' | 'in_progress' | 'completed' | 'cancelled';
+export type InterviewStatus = 'scheduled' | 'in_progress' | 'completed' | 'cancelled' | 'error';
 
 export interface Interview {
   id: number;
@@ -24,4 +24,37 @@ export interface TranscriptResponse {
   interview_id: number;
   text: string;
   analysis: Record<string, unknown>;
+}
+
+export interface StartBotResponse {
+  success: boolean;
+  message: string;
+  interview_id: number;
+  candidate_id: number;
+  has_context: boolean;
+}
+
+export interface BotStatusResponse {
+  interview_id: number;
+  bot_connected: boolean;
+  interview_status: InterviewStatus;
+  error_message: string;
+  participants_count: number;
+}
+
+export interface ResetInterviewResponse {
+  success: boolean;
+  interview_id: number;
+  previous_status: string;
+  new_status: string;
+  message: string;
+}
+
+export interface EndInterviewResponse {
+  success: boolean;
+  interview_id: number;
+  status: string;
+  message: string;
+  transcript_saved: boolean;
+  room_deleted: boolean;
 }

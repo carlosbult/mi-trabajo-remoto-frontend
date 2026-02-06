@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff, Mic, MicOff, Bot, Loader2 } from 'lucide-react';
+import { useEffect, useRef, useState, useCallback } from 'react';
+import { Camera, CameraOff, Mic, MicOff, Bot, Loader2, AlertCircle, RefreshCw, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import {
@@ -11,16 +11,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { interviewsApi } from '@/lib/api/interviews';
 
 interface PreJoinPreviewProps {
+  interviewId: number;
   onJoin: (settings: { audioEnabled: boolean; videoEnabled: boolean }) => void;
-  onStartBot: () => Promise<void>;
+  onStartBot: () => Promise<{ success: boolean; message?: string }>;
 }
 
-export function PreJoinPreview({ onJoin, onStartBot }: PreJoinPreviewProps) {
+type BotState = 'idle' | 'starting' | 'polling' | 'connected' | 'error';
+
+export function PreJoinPreview({ interviewId, onJoin, onStartBot }: PreJoinPreviewProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const animationIdRef = useRef<number | null>(null);
+  const pollingIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [audioEnabled, setAudioEnabled] = useState(true);
@@ -36,8 +41,22 @@ export function PreJoinPreview({ onJoin, onStartBot }: PreJoinPreviewProps) {
   const [selectedAudio, setSelectedAudio] = useState<string>('');
   const [selectedVideo, setSelectedVideo] = useState<string>('');
   const [permissionError, setPermissionError] = useState<string | null>(null);
-  const [startingBot, setStartingBot] = useState(false);
-  const [botStarted, setBotStarted] = useState(false);
+
+  // Bot state management
+  const [botState, setBotState] = useState<BotState>('idle');
+  const [botError, setBotError] = useState<string | null>(null);
+  const [pollingAttempts, setPollingAttempts] = useState(0);
+  const [isResetting, setIsResetting] = useState(false);
+  const MAX_POLLING_ATTEMPTS = 15; // 15 attempts * 2 seconds = 30 seconds max
+
+  // Cleanup polling on unmount
+  useEffect(() => {
+    return () => {
+      if (pollingIntervalRef.current) {
+        clearInterval(pollingIntervalRef.current);
+      }
+    };
+  }, []);
 
   // Get available devices
   useEffect(() => {
@@ -168,15 +187,118 @@ export function PreJoinPreview({ onJoin, onStartBot }: PreJoinPreviewProps) {
     };
   }, [stream, audioEnabled]);
 
-  const handleStartBot = async () => {
-    setStartingBot(true);
+  // Poll for bot connection status
+  const pollBotStatus = useCallback(async () => {
+    console.log('[DEBUG] pollBotStatus - Polling...');
     try {
-      await onStartBot();
-      setBotStarted(true);
+      const status = await interviewsApi.getBotStatus(interviewId);
+      console.log('[DEBUG] pollBotStatus - Response:', status);
+
+      if (status.bot_connected) {
+        console.log('[DEBUG] pollBotStatus - Bot connected!');
+        // Bot is connected!
+        if (pollingIntervalRef.current) {
+          clearInterval(pollingIntervalRef.current);
+          pollingIntervalRef.current = null;
+        }
+        setBotState('connected');
+        setPollingAttempts(0);
+        return;
+      }
+
+      if (status.interview_status === 'error') {
+        // Interview has error status
+        if (pollingIntervalRef.current) {
+          clearInterval(pollingIntervalRef.current);
+          pollingIntervalRef.current = null;
+        }
+        setBotState('error');
+        setBotError(status.error_message || 'El bot no pudo conectarse');
+        setPollingAttempts(0);
+        return;
+      }
+
+      // Still waiting...
+      setPollingAttempts((prev) => {
+        const newAttempts = prev + 1;
+        if (newAttempts >= MAX_POLLING_ATTEMPTS) {
+          // Max attempts reached
+          if (pollingIntervalRef.current) {
+            clearInterval(pollingIntervalRef.current);
+            pollingIntervalRef.current = null;
+          }
+          setBotState('error');
+          setBotError('El bot no pudo conectarse a tiempo. Intenta de nuevo.');
+        }
+        return newAttempts;
+      });
     } catch (error) {
-      console.error('Error starting bot:', error);
+      console.error('[DEBUG] pollBotStatus - Error:', error);
+      // Don't stop polling on network errors, let it retry
+    }
+  }, [interviewId]);
+
+  const handleStartBot = async () => {
+    console.log('[DEBUG] handleStartBot - Starting');
+    setBotState('starting');
+    setBotError(null);
+    setPollingAttempts(0);
+
+    try {
+      console.log('[DEBUG] handleStartBot - Calling onStartBot()...');
+      const result = await onStartBot();
+      console.log('[DEBUG] handleStartBot - Result:', result);
+
+      if (!result.success) {
+        console.log('[DEBUG] handleStartBot - Failed:', result.message);
+        setBotState('error');
+        setBotError(result.message || 'Error al iniciar el bot');
+        return;
+      }
+
+      // Start polling for bot connection
+      console.log('[DEBUG] handleStartBot - Starting polling, setting state to polling');
+      setBotState('polling');
+
+      // Clear any existing interval
+      if (pollingIntervalRef.current) {
+        clearInterval(pollingIntervalRef.current);
+      }
+
+      // Poll immediately, then every 2 seconds
+      console.log('[DEBUG] handleStartBot - Calling initial pollBotStatus');
+      pollBotStatus();
+      console.log('[DEBUG] handleStartBot - Setting up polling interval');
+      pollingIntervalRef.current = setInterval(pollBotStatus, 2000);
+    } catch (error) {
+      console.error('[DEBUG] handleStartBot - Error:', error);
+      setBotState('error');
+      setBotError('Error inesperado al iniciar el bot');
+    }
+  };
+
+  const handleRetry = () => {
+    setBotState('idle');
+    setBotError(null);
+    setPollingAttempts(0);
+  };
+
+  const handleResetInterview = async () => {
+    setIsResetting(true);
+    try {
+      const result = await interviewsApi.resetInterview(interviewId);
+      if (result.success) {
+        setBotState('idle');
+        setBotError(null);
+        setPollingAttempts(0);
+      } else {
+        setBotError(result.message);
+      }
+    } catch (error) {
+      console.error('Error resetting interview:', error);
+      setBotError('Error al reiniciar la entrevista');
     } finally {
-      setStartingBot(false);
+      setIsResetting(false);
     }
   };
 
@@ -193,7 +315,64 @@ export function PreJoinPreview({ onJoin, onStartBot }: PreJoinPreviewProps) {
       });
       audioContextRef.current = null;
     }
+    // Clear polling
+    if (pollingIntervalRef.current) {
+      clearInterval(pollingIntervalRef.current);
+      pollingIntervalRef.current = null;
+    }
     onJoin({ audioEnabled, videoEnabled });
+  };
+
+  // Render bot status message
+  const renderBotStatus = () => {
+    switch (botState) {
+      case 'starting':
+        return (
+          <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>Iniciando el entrevistador IA...</span>
+          </div>
+        );
+      case 'polling':
+        return (
+          <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>Conectando al entrevistador IA... ({pollingAttempts}/{MAX_POLLING_ATTEMPTS})</span>
+          </div>
+        );
+      case 'connected':
+        return (
+          <p className="text-center text-sm text-green-600">
+            El entrevistador IA esta listo. Puedes unirte a la sala.
+          </p>
+        );
+      case 'error':
+        return (
+          <div className="space-y-2">
+            <div className="flex items-center justify-center gap-2 text-sm text-red-600">
+              <AlertCircle className="h-4 w-4" />
+              <span>{botError}</span>
+            </div>
+            <div className="flex justify-center gap-2">
+              <Button variant="outline" size="sm" onClick={handleRetry}>
+                <RefreshCw className="mr-2 h-4 w-4" />
+                Reintentar
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleResetInterview}
+                disabled={isResetting}
+              >
+                <RotateCcw className="h-4 w-4 mr-2" />
+                {isResetting ? 'Reiniciando...' : 'Reiniciar Entrevista'}
+              </Button>
+            </div>
+          </div>
+        );
+      default:
+        return null;
+    }
   };
 
   return (
@@ -305,24 +484,18 @@ export function PreJoinPreview({ onJoin, onStartBot }: PreJoinPreviewProps) {
           </div>
 
           {/* Bot status */}
-          {botStarted && (
-            <p className="text-center text-sm text-green-600">
-              El entrevistador IA esta listo. Puedes unirte a la sala.
-            </p>
-          )}
+          {renderBotStatus()}
 
           {/* Action buttons */}
           <div className="flex gap-3">
             <Button onClick={handleJoin} className="flex-1">
               Unirse a la Sala
             </Button>
-            {!botStarted && (
+            {botState === 'idle' && (
               <Button
                 variant="outline"
                 onClick={handleStartBot}
-                disabled={startingBot}
               >
-                {startingBot && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 <Bot className="mr-2 h-4 w-4" />
                 Iniciar IA
               </Button>
